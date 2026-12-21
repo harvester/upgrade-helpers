@@ -1342,6 +1342,24 @@ check_network_config()
             else
               echo "ERROR: $NODE_NAME: /oem/90_custom.yaml does not exist"
             fi
+          else
+            # upgrade_node.sh (v1.7.x) finds PERSISTENT_STATE_PATHS with a line-based grep for
+            # 'PERSISTENT_STATE_PATHS:.*/var/lib/wicked'; if the value is folded across several
+            # lines that grep fails and /var/lib/NetworkManager is never added.
+            psp_ok=""
+            while IFS= read -r line; do
+              if [[ $line =~ PERSISTENT_STATE_PATHS:.*/var/lib/wicked ]]; then
+                psp_ok=1
+                break
+              fi
+            done < /oem/90_custom.yaml
+            if [ -z "$psp_ok" ]; then
+              if [[ "$(yq '.. | select(key == "PERSISTENT_STATE_PATHS")' /oem/90_custom.yaml)" == */var/lib/wicked* ]]; then
+                echo "ERROR: $NODE_NAME: PERSISTENT_STATE_PATHS in /oem/90_custom.yaml spans multiple lines; join the value onto one line before upgrading"
+              else
+                echo "WARN: $NODE_NAME: /var/lib/wicked not found in PERSISTENT_STATE_PATHS in /oem/90_custom.yaml"
+              fi
+            fi
           fi
 
           if [ ! -e "/oem/harvester.config" ]; then
