@@ -869,13 +869,31 @@ check_virtual_machines_live_migration()
 
     vms=$(kubectl get vm -A -o yaml)
 
-    vmWithCDROM=$(echo "$vms" | yq '.items[] | select(.status.printableStatus != "Stopped" and .spec.template.spec.domain.devices.disks[]? | has("cdrom")) | .metadata.namespace + "/" + .metadata.name')
-    if [ -n "$vmWithCDROM" ] && [ "$restore_vm" == "false" ]; then
-        log_info "Found running VMs with CDROM disks:"
-        log_info "$vmWithCDROM"
-        log_info "VMs with CDROM disks may cause issues during upgrade. Consider enable restoreVM in upgrade-config setting (https://docs.harvesterhci.io/v1.6/advanced/index/#upgrade-config) before upgrading."
-        record_fail "Virtual-Machines"
-        return
+    # Warn only, as VMs with a container disk can usually be live-migrated. Known issues:
+    # - https://github.com/harvester/harvester/issues/12760: the image was loaded from the Harvester ISO (e.g. VMDP)
+    # - https://github.com/kubevirt/kubevirt/issues/17175: a CD-ROM volume was ejected while the VM was running
+    # Check the VMIs, as volume changes in a VM might not take effect until it is restarted.
+    vmWithContainerDisk=$(kubectl get vmis.kubevirt.io -A -o yaml | yq '.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed") | select((.spec.volumes // []) | any_c(has("containerDisk"))) | .metadata.namespace + "/" + .metadata.name')
+    if [ -n "$vmWithContainerDisk" ]; then
+        log_info "Found running VMs with container disks:"
+        log_info "$vmWithContainerDisk"
+        log_info "Live migration of these VMs might get stuck and block the upgrade due to known issues:"
+        log_info "  - https://github.com/harvester/harvester/issues/12760 (container disk image loaded from the Harvester ISO, such as VMDP)"
+        log_info "  - https://github.com/kubevirt/kubevirt/issues/17175 (CD-ROM volume ejected while the VM was running)"
+        log_info "Consider shutting down these VMs before upgrading."
+    fi
+
+    # Before v1.8, Harvester treats VMs with a CD-ROM as non-migratable and rejects the upgrade unless
+    # restoreVM is enabled. Since v1.8, a CD-ROM alone doesn't block live migration.
+    if [[ $HARVESTER_CLUSTER_VERSION =~ ^v1\.[0-7]\. ]]; then
+        vmWithCDROM=$(echo "$vms" | yq '.items[] | select(.status.printableStatus != "Stopped" and .spec.template.spec.domain.devices.disks[]? | has("cdrom")) | .metadata.namespace + "/" + .metadata.name')
+        if [ -n "$vmWithCDROM" ] && [ "$restore_vm" == "false" ]; then
+            log_info "Found running VMs with CDROM disks:"
+            log_info "$vmWithCDROM"
+            log_info "VMs with CDROM disks may cause issues during upgrade. Consider enable restoreVM in upgrade-config setting (https://docs.harvesterhci.io/v1.6/advanced/index/#upgrade-config) before upgrading."
+            record_fail "Virtual-Machines"
+            return
+        fi
     fi
 
     vmWithHostDevices=$(echo "$vms" | yq '.items[] | select(.status.printableStatus != "Stopped" and .spec.template.spec.domain.devices.hostDevices[]? | .metadata.namespace + "/" + .metadata.name)')
@@ -887,7 +905,11 @@ check_virtual_machines_live_migration()
         return
     fi
 
-    log_info "Virtual Machines Test: Pass"
+    if [ -n "$vmWithContainerDisk" ]; then
+        log_info "Virtual Machines Test: WARNING"
+    else
+        log_info "Virtual Machines Test: Pass"
+    fi
     echo -e "\n==============================\n"
 }
 
